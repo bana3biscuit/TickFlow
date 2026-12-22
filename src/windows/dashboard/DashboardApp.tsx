@@ -6,14 +6,18 @@ import {
   ChevronRight,
   Clock,
   Coffee,
+  Download,
+  ExternalLink,
   LayoutDashboard,
   Moon,
   Plus,
+  RefreshCw,
   Shield,
   Sliders,
   Trash2,
   Wallet,
 } from 'lucide-react';
+import { tickflowApi } from '@/services/tauri';
 import {
   formatYuan,
   useInterpolatedTicker,
@@ -23,6 +27,7 @@ import type {
   DailyBaseMode,
   DayType,
   LedgerEntry,
+  UpdateCheckResult,
   WidgetDisplayMode,
 } from '@/types/tickflow';
 
@@ -131,6 +136,24 @@ export function DashboardApp() {
   // Manual settlement input map + sync baseline toggle (default ON)
   const [settleInputs, setSettleInputs] = useState<Record<string, string>>({});
   const [syncBaselineMap, setSyncBaselineMap] = useState<Record<string, boolean>>({});
+
+  // Manual update check state (strictly user-triggered)
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const res = await tickflowApi.checkForUpdates();
+      setUpdateResult(res);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     void bootstrapDashboard();
@@ -1034,6 +1057,88 @@ export function DashboardApp() {
                   <option value="player">音乐播放器伪装</option>
                 </select>
               </div>
+            </div>
+
+            {/* About & Manual Update Check */}
+            <div className="space-y-3 rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-zinc-100">
+                    关于与手动检查更新
+                  </div>
+                  <div className="mt-0.5 text-xs text-zinc-400">
+                    当前版本 v{updateResult?.currentVersion ?? '0.1.1'} · 平时零后台联网，仅在点击检查时请求一次 GitHub Releases 公开接口。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-white/15 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  <span>{checkingUpdate ? '正在检查…' : '检查更新'}</span>
+                </button>
+              </div>
+
+              {updateError && (
+                <div className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                  {updateError}
+                </div>
+              )}
+
+              {updateResult && (
+                <div className="space-y-2.5 rounded-xl border border-white/8 bg-black/25 p-3.5 text-xs">
+                  {updateResult.hasUpdate ? (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-emerald-300">
+                          发现新版本 v{updateResult.latestVersion}（{updateResult.releaseTitle}）
+                        </span>
+                      </div>
+                      {updateResult.releaseNotes && (
+                        <p className="whitespace-pre-wrap leading-relaxed text-zinc-300">
+                          {updateResult.releaseNotes}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-2 pt-1">
+                        {updateResult.installerUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void tickflowApi.openReleaseUrl(updateResult.installerUrl!)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/25 px-3 py-1.5 font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>下载新版安装包</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void tickflowApi.openReleaseUrl(updateResult.releaseUrl)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-zinc-200 transition hover:bg-white/15"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>查看 GitHub Release</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center justify-between text-zinc-300">
+                      <span>当前已是最新版本（v{updateResult.currentVersion}）</span>
+                      <button
+                        type="button"
+                        onClick={() => void tickflowApi.openReleaseUrl(updateResult.releaseUrl)}
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-200"
+                      >
+                        <span>查看发布页</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

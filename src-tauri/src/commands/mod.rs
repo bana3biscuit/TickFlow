@@ -20,6 +20,38 @@ use crate::system::stealth::{set_window_exclude_from_capture, BossKeyGuard};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_title: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub installer_url: Option<String>,
+}
+
+fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.').map(|s| {
+        s.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u64>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CalendarDayInfo {
     pub date_str: String,
     pub day_type: DayType,
@@ -734,4 +766,121 @@ pub fn set_widget_display_mode(
     let snap = rt.compute_snapshot()?;
     let _ = app.emit("ticker:snapshot", &snap);
     Ok(snap)
+}
+
+#[tauri::command]
+pub fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let api_url = "https://api.github.com/repos/bana3biscuit/TickFlow/releases/latest";
+
+    #[cfg(windows)]
+    let output = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("curl.exe")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "12",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                &format!("User-Agent: TickFlow/{current_version}"),
+                api_url,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("无法调用系统网络组件检查更新: {e}"))?
+    };
+
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "12",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            &format!("User-Agent: TickFlow/{current_version}"),
+            api_url,
+        ])
+        .output()
+        .map_err(|e| format!("无法调用 curl 检查更新: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("检查更新失败，请检查网络连接（{}）", stderr.trim()));
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("解析更新信息失败: {e}"))?;
+
+    let raw_tag = json["tag_name"].as_str().unwrap_or(&current_version);
+    let latest_version = raw_tag.trim_start_matches(['v', 'V']).to_string();
+    let release_title = json["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(raw_tag)
+        .to_string();
+    let release_notes = json["body"].as_str().unwrap_or("").trim().to_string();
+    let release_url = json["html_url"]
+        .as_str()
+        .unwrap_or("https://github.com/bana3biscuit/TickFlow/releases")
+        .to_string();
+
+    let installer_url = json["assets"].as_array().and_then(|assets| {
+        assets.iter().find_map(|a| {
+            let name = a["name"].as_str().unwrap_or("");
+            if name.ends_with("-setup.exe") || name.ends_with(".exe") {
+                a["browser_download_url"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    });
+
+    Ok(UpdateCheckResult {
+        has_update: is_newer_version(&current_version, &latest_version),
+        current_version,
+        latest_version,
+        release_title,
+        release_notes,
+        release_url,
+        installer_url,
+    })
+}
+
+#[tauri::command]
+pub fn open_release_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/bana3biscuit/TickFlow/") {
+        return Err("仅允许打开 TickFlow 官方 GitHub 发布链接".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_works() {
+        assert!(is_newer_version("0.1.0", "v0.1.1"));
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("0.9.9", "1.0.0"));
+        assert!(!is_newer_version("0.1.0", "v0.1.0"));
+        assert!(!is_newer_version("0.2.0", "v0.1.9"));
+    }
 }

@@ -7,6 +7,7 @@ import type {
   SalaryProfile,
   StealthSettings,
   TickerSnapshot,
+  UpdateCheckResult,
   WidgetDisplayMode,
   WorkState,
 } from '@/types/tickflow';
@@ -455,6 +456,29 @@ export const tickflowApi = {
     mockDisplayMode = mode;
     mockStealth.displayMode = mode;
     return buildMockSnapshot();
+  },
+
+  async checkForUpdates(): Promise<UpdateCheckResult> {
+    if (isTauriRuntime()) {
+      return invokeCmd<UpdateCheckResult>('check_for_updates');
+    }
+    return {
+      currentVersion: '0.1.1',
+      latestVersion: '0.1.1',
+      hasUpdate: false,
+      releaseTitle: '薪流 TickFlow v0.1.1',
+      releaseNotes: '当前为浏览器预览模式。',
+      releaseUrl: 'https://github.com/bana3biscuit/TickFlow/releases/tag/v0.1.1',
+      installerUrl: null,
+    };
+  },
+
+  async openReleaseUrl(url: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invokeCmd<void>('open_release_url', { url });
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   },
 
   async subscribeSnapshot(cb: (snapshot: TickerSnapshot) => void): Promise<() => void> {

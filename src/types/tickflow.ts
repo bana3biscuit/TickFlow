@@ -140,3 +140,13 @@ export interface StealthSettings {
   trayAliasName: string;
   trayIconPreset: string;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseTitle: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  installerUrl: string | null;
+}

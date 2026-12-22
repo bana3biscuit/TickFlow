@@ -193,6 +193,8 @@ pub fn run() {
             commands::open_dashboard_window,
             commands::hide_widget_to_tray,
             commands::set_widget_display_mode,
+            commands::check_for_updates,
+            commands::open_release_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TickFlow application");

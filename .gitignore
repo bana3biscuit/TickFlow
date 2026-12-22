@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+*.db
+*.db-wal
+*.db-shm
+data/
+.DS_Store
+Thumbs.db
+.codex-tasks/

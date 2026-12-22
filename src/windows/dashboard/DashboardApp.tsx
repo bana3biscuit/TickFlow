@@ -1,0 +1,1043 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Coffee,
+  LayoutDashboard,
+  Moon,
+  Plus,
+  Shield,
+  Sliders,
+  Trash2,
+  Wallet,
+} from 'lucide-react';
+import {
+  formatYuan,
+  useInterpolatedTicker,
+  useTickFlowStore,
+} from '@/stores/useTickFlowStore';
+import type {
+  DailyBaseMode,
+  DayType,
+  LedgerEntry,
+  WidgetDisplayMode,
+} from '@/types/tickflow';
+
+type TabKey = 'overview' | 'calendar' | 'ledger' | 'salary' | 'stealth';
+
+const NAV_ITEMS: { key: TabKey; label: string; icon: typeof LayoutDashboard }[] = [
+  { key: 'overview', label: '概览与今日', icon: LayoutDashboard },
+  { key: 'calendar', label: '考勤日历', icon: CalendarDays },
+  { key: 'ledger', label: '账本与核销', icon: Wallet },
+  { key: 'salary', label: '薪酬与加班模板', icon: Sliders },
+  { key: 'stealth', label: '低调与隐私', icon: Shield },
+];
+
+const CATEGORY_LABELS: Record<LedgerEntry['category'], string> = {
+  bonus: '奖金',
+  performance: '绩效',
+  commission: '提成',
+  travel_allowance: '出差补贴',
+  overtime: '加班',
+  deduction: '扣款',
+  other: '其他',
+};
+
+const DAY_TYPE_OPTIONS: { value: DayType; label: string }[] = [
+  { value: 'workday', label: '正常工作日' },
+  { value: 'weekend', label: '休息日' },
+  { value: 'holiday_3x', label: '法定 3 倍假日' },
+  { value: 'makeup_workday', label: '调休补班' },
+  { value: 'company_paid_off', label: '公司带薪假' },
+];
+
+function initialTabFromHash(): TabKey {
+  const hash = window.location.hash.replace('#', '');
+  if (NAV_ITEMS.some((n) => n.key === hash)) {
+    return hash as TabKey;
+  }
+  return 'overview';
+}
+
+function dayTypeBadge(dayType: DayType): { text: string; cls: string } | null {
+  switch (dayType) {
+    case 'holiday_3x':
+      return { text: '3x', cls: 'bg-rose-500/25 text-rose-200 border-rose-400/30' };
+    case 'makeup_workday':
+      return { text: '补', cls: 'bg-amber-500/20 text-amber-200 border-amber-400/30' };
+    case 'company_paid_off':
+      return { text: '假', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/30' };
+    case 'weekend':
+      return { text: '休', cls: 'bg-zinc-700/60 text-zinc-300 border-zinc-500/30' };
+    case 'workday':
+      return null;
+  }
+}
+
+export function DashboardApp() {
+  const {
+    snapshot,
+    stealth,
+    profiles,
+    templates,
+    periods,
+    ledger,
+    monthDays,
+    bootstrapDashboard,
+    saveProfile,
+    saveTemplate,
+    scheduleOvertimeToday,
+    settlePeriod,
+    addLedger,
+    deleteLedger,
+    loadMonthCalendar,
+    setCalendarOverride,
+    quickLogOvertime,
+    updateStealth,
+  } = useTickFlowStore();
+
+  const [tab, setTab] = useState<TabKey>(initialTabFromHash);
+  const live = useInterpolatedTicker(snapshot);
+
+  // Calendar view state
+  const nowDate = useMemo(() => new Date(), []);
+  const [calYear, setCalYear] = useState(nowDate.getFullYear());
+  const [calMonth, setCalMonth] = useState(nowDate.getMonth() + 1);
+  const [selectedDateStr, setSelectedDateStr] = useState(
+    () => nowDate.toISOString().slice(0, 10),
+  );
+
+  // Salary form state
+  const activeProfile = profiles[0] ?? null;
+  const [monthlyYuan, setMonthlyYuan] = useState('15000');
+  const [paydayDay, setPaydayDay] = useState('15');
+  const [dailyBaseMode, setDailyBaseMode] = useState<DailyBaseMode>('actual_workdays');
+  const [otLeaveBaseMode, setOtLeaveBaseMode] = useState<DailyBaseMode>('fixed_2175');
+  const [savedTip, setSavedTip] = useState<string | null>(null);
+
+  // Overtime template quick editor
+  const [otName, setOtName] = useState('晚间加班');
+  const [otStart, setOtStart] = useState('19:00');
+  const [otEnd, setOtEnd] = useState('23:00');
+
+  // Ledger quick add
+  const [entryTitle, setEntryTitle] = useState('');
+  const [entryYuan, setEntryYuan] = useState('');
+  const [entryCategory, setEntryCategory] = useState<LedgerEntry['category']>('bonus');
+
+  // Manual settlement input map + sync baseline toggle (default ON)
+  const [settleInputs, setSettleInputs] = useState<Record<string, string>>({});
+  const [syncBaselineMap, setSyncBaselineMap] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    void bootstrapDashboard();
+  }, [bootstrapDashboard]);
+
+  useEffect(() => {
+    if (tab === 'calendar') {
+      void loadMonthCalendar(calYear, calMonth);
+    }
+  }, [tab, calYear, calMonth, loadMonthCalendar]);
+
+  useEffect(() => {
+    if (activeProfile) {
+      setMonthlyYuan(String((activeProfile.monthlyBaseCents / 100).toFixed(2).replace(/\.00$/, '')));
+      setPaydayDay(String(activeProfile.paydayDay));
+      setDailyBaseMode(activeProfile.dailyBaseMode);
+      setOtLeaveBaseMode(activeProfile.otLeaveBaseMode);
+    }
+  }, [activeProfile]);
+
+  const flashTip = (msg: string) => {
+    setSavedTip(msg);
+    window.setTimeout(() => setSavedTip(null), 2600);
+  };
+
+  // Settled history stats (last actual & recent 3-period average)
+  const settledStats = useMemo(() => {
+    const settled = periods
+      .filter((p) => p.status === 'settled' && p.settledCents !== null && p.settledCents > 0)
+      .sort((a, b) => b.periodKey.localeCompare(a.periodKey));
+    const latestCents = settled[0]?.settledCents ?? null;
+    const recent3 = settled.slice(0, 3);
+    const avg3Cents =
+      recent3.length >= 2
+        ? Math.round(
+            recent3.reduce((sum, p) => sum + (p.settledCents ?? 0), 0) / recent3.length,
+          )
+        : null;
+    return { latestCents, avg3Cents, count: settled.length };
+  }, [periods]);
+
+  // Calendar grid leading blanks (Monday = 0 .. Sunday = 6)
+  const leadingBlanks = useMemo(() => {
+    const jsDay = new Date(calYear, calMonth - 1, 1).getDay();
+    return jsDay === 0 ? 6 : jsDay - 1;
+  }, [calYear, calMonth]);
+
+  const selectedDayInfo = useMemo(
+    () => monthDays.find((d) => d.dateStr === selectedDateStr) ?? monthDays[0] ?? null,
+    [monthDays, selectedDateStr],
+  );
+
+  const shiftMonth = (delta: number) => {
+    let m = calMonth + delta;
+    let y = calYear;
+    if (m < 1) {
+      m = 12;
+      y -= 1;
+    } else if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    setCalYear(y);
+    setCalMonth(m);
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100">
+      {/* Sidebar */}
+      <aside className="flex w-56 shrink-0 flex-col justify-between border-r border-white/8 bg-zinc-900/50 p-4">
+        <div>
+          <div className="mb-6 flex items-center gap-2.5 px-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30">
+              <Clock className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight">薪流 TickFlow</div>
+              <div className="text-[11px] text-zinc-500">纯离线 · 本地隐私</div>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setTab(item.key)}
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition ${
+                    active
+                      ? 'bg-emerald-500/15 font-medium text-emerald-200 ring-1 ring-emerald-400/25'
+                      : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-100'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{item.label}</span>
+                  {item.key === 'ledger' && snapshot?.hasPendingPaydayVerification && (
+                    <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="rounded-xl border border-white/8 bg-black/25 p-3">
+          <div className="text-[11px] text-zinc-400">今日已赚</div>
+          <div className="tabular-money mt-0.5 text-lg font-bold text-white">
+            {snapshot?.hideAmount ? '¥ ••••' : formatYuan(live.todayCents)}
+          </div>
+          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span>{snapshot?.stateLabel ?? '加载中'}</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-y-auto p-6">
+        {savedTip && (
+          <div className="mb-4 inline-flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-1.5 text-xs text-emerald-200">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>{savedTip}</span>
+          </div>
+        )}
+
+        {tab === 'overview' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-xl font-semibold">概览与今日进度</h1>
+              <p className="mt-1 text-xs text-zinc-400">
+                日常按“参考月到手（如上次实发）”实时跳动，发薪日手动填入实发校准并可一键同步为下期基准。
+              </p>
+            </div>
+
+            <div className="grid grid-cols-4 gap-4">
+              <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                <div className="text-xs text-zinc-400">今日已赚</div>
+                <div className="tabular-money mt-2 text-2xl font-bold text-white">
+                  {formatYuan(live.todayCents)}
+                </div>
+                <div className="mt-1 text-xs text-emerald-300">
+                  {snapshot && snapshot.rateCentsPerSec > 0
+                    ? `每秒 +${snapshot.rateCentsPerSec.toFixed(2)} 分`
+                    : '当前暂停计费'}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                <div className="text-xs text-zinc-400">本期预估累计</div>
+                <div className="tabular-money mt-2 text-2xl font-bold text-white">
+                  {formatYuan(live.periodCents)}
+                </div>
+                <div className="mt-1 text-xs text-zinc-400">含底薪、加班与本期账本</div>
+              </div>
+              <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                <div className="text-xs text-zinc-400">待收总额</div>
+                <div className="tabular-money mt-2 text-2xl font-bold text-emerald-300">
+                  {formatYuan(live.pendingCents)}
+                </div>
+                <div className="mt-1 text-xs text-zinc-400">
+                  {snapshot?.hasPendingPaydayVerification
+                    ? '有往期工资待手动核销'
+                    : `距发薪日还有 ${snapshot?.daysUntilPayday ?? '--'} 天`}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                <div className="flex items-center gap-1.5 text-xs text-zinc-400">
+                  <Coffee className="h-3.5 w-3.5 text-sky-400" />
+                  <span>今日带薪摸鱼</span>
+                </div>
+                <div className="tabular-money mt-2 text-2xl font-bold text-sky-300">
+                  {formatYuan(live.slackCents)}
+                </div>
+                <div className="mt-1 text-xs text-zinc-400">
+                  累计 {Math.floor((snapshot?.todaySlackSecs ?? 0) / 60)} 分钟
+                </div>
+              </div>
+            </div>
+
+            {templates.length > 0 && (
+              <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-sm font-medium text-amber-200">
+                      <Moon className="h-4 w-4" />
+                      偶发加班快捷预约
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      如果今晚需要加班，点一下即可预约：下班先自动休息，到点自动开跳并在结束时间封顶。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void scheduleOvertimeToday(templates[0].id);
+                      flashTip(
+                        `已预约今晚「${templates[0].name}」${templates[0].startHhmm}-${templates[0].endHhmm}`,
+                      );
+                    }}
+                    className="shrink-0 rounded-xl bg-amber-500/20 px-4 py-2 text-xs font-medium text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-500/30"
+                  >
+                    今晚套用：{templates[0].name} ({templates[0].startHhmm}–{templates[0].endHhmm})
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'calendar' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h1 className="text-xl font-semibold">考勤日历与加班补录</h1>
+                <p className="mt-1 text-xs text-zinc-400">
+                  点击任意一天，可 1 秒补录常用加班模板（如 19:00–23:00）或覆写当日节假日/补班状态。
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  className="rounded-lg border border-white/10 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-white/10"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="tabular-money min-w-[96px] text-center text-sm font-medium">
+                  {calYear} 年 {calMonth} 月
+                </span>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  className="rounded-lg border border-white/10 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-white/10"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const today = new Date();
+                    setCalYear(today.getFullYear());
+                    setCalMonth(today.getMonth() + 1);
+                    setSelectedDateStr(today.toISOString().slice(0, 10));
+                  }}
+                  className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/10"
+                >
+                  本月
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-12 gap-4">
+              {/* Calendar Grid */}
+              <div className="col-span-8 rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                <div className="mb-2 grid grid-cols-7 text-center text-[11px] text-zinc-500">
+                  {['一', '二', '三', '四', '五', '六', '日'].map((w) => (
+                    <div key={w} className="py-1">
+                      周{w}
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {Array.from({ length: leadingBlanks }).map((_, i) => (
+                    <div key={`blank-${i}`} className="h-16 rounded-xl bg-transparent" />
+                  ))}
+                  {monthDays.map((day) => {
+                    const dayNum = Number(day.dateStr.slice(8, 10));
+                    const isToday = day.dateStr === snapshot?.dateStr;
+                    const isSelected = day.dateStr === selectedDateStr;
+                    const badge = dayTypeBadge(day.dayType);
+                    return (
+                      <button
+                        key={day.dateStr}
+                        type="button"
+                        onClick={() => setSelectedDateStr(day.dateStr)}
+                        className={`flex h-16 flex-col justify-between rounded-xl border p-1.5 text-left transition ${
+                          isSelected
+                            ? 'border-emerald-400/60 bg-emerald-500/15'
+                            : isToday
+                              ? 'border-white/25 bg-white/8'
+                              : 'border-white/6 bg-black/20 hover:border-white/15 hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between">
+                          <span
+                            className={`tabular-money text-xs font-medium ${
+                              isToday ? 'text-emerald-300' : 'text-zinc-200'
+                            }`}
+                          >
+                            {dayNum}
+                          </span>
+                          {badge && (
+                            <span
+                              className={`rounded border px-1 text-[9px] leading-tight ${badge.cls}`}
+                            >
+                              {badge.text}
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5 overflow-hidden">
+                          {day.overtimeCents > 0 && (
+                            <div className="tabular-money truncate rounded bg-amber-500/20 px-1 text-[9px] text-amber-200">
+                              +¥{Math.round(day.overtimeCents / 100)}
+                            </div>
+                          )}
+                          {day.note && (
+                            <div className="truncate text-[9px] text-zinc-400">{day.note}</div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Selected Day Inspector */}
+              <div className="col-span-4 space-y-4 rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+                {selectedDayInfo ? (
+                  <>
+                    <div>
+                      <div className="tabular-money text-base font-semibold text-white">
+                        {selectedDayInfo.dateStr}
+                      </div>
+                      <div className="mt-0.5 text-xs text-zinc-400">
+                        {DAY_TYPE_OPTIONS.find((o) => o.value === selectedDayInfo.dayType)?.label}
+                        {selectedDayInfo.note ? ` · ${selectedDayInfo.note}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-amber-200">1 秒补录加班模板</div>
+                      {templates.map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => {
+                            void quickLogOvertime(
+                              selectedDayInfo.dateStr,
+                              tpl.id,
+                              calYear,
+                              calMonth,
+                            );
+                            flashTip(
+                              `已为 ${selectedDayInfo.dateStr} 补录「${tpl.name}」并重算本期/待收`,
+                            );
+                          }}
+                          className="flex w-full items-center justify-between rounded-xl border border-amber-400/25 bg-amber-500/15 px-3 py-2 text-xs text-amber-100 transition hover:bg-amber-500/25"
+                        >
+                          <span>
+                            + {tpl.name} ({tpl.startHhmm}–{tpl.endHhmm})
+                          </span>
+                          <Moon className="h-3.5 w-3.5" />
+                        </button>
+                      ))}
+                    </div>
+
+                    {selectedDayInfo.overtimeLabels.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-white/8 bg-black/25 p-3">
+                        <div className="text-[11px] text-zinc-400">
+                          当日已录加班（共 {formatYuan(selectedDayInfo.overtimeCents)}）
+                        </div>
+                        {selectedDayInfo.overtimeLabels.map((lbl, idx) => (
+                          <div key={idx} className="text-xs text-amber-200">
+                            • {lbl}
+                          </div>
+                        ))}
+                        <div className="text-[10px] text-zinc-500">
+                          如需撤销可在「账本与核销」列表中删除对应记录
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 border-t border-white/8 pt-3">
+                      <div className="text-xs font-medium text-zinc-300">覆写当日类型</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {DAY_TYPE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              void setCalendarOverride(
+                                selectedDayInfo.dateStr,
+                                opt.value,
+                                calYear,
+                                calMonth,
+                              );
+                              flashTip(`${selectedDayInfo.dateStr} 已设为「${opt.label}」`);
+                            }}
+                            className={`rounded-lg border px-2 py-1.5 text-[11px] transition ${
+                              selectedDayInfo.dayType === opt.value
+                                ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
+                                : 'border-white/8 bg-black/20 text-zinc-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-xs text-zinc-400">请选择一个日期</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'ledger' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-xl font-semibold">账本与发薪手动核销</h1>
+              <p className="mt-1 text-xs text-zinc-400">
+                每月实发有上下波动没关系：发薪日直接填银行卡实际到账数核销，自动记录差额并可一键同步为下期参考基准。
+              </p>
+            </div>
+
+            {/* Pay period manual settlement */}
+            <div className="space-y-3">
+              <h2 className="text-sm font-medium text-zinc-300">计薪周期与核销台</h2>
+              {periods.map((period) => {
+                const inputVal =
+                  settleInputs[period.periodKey] ??
+                  String((period.estimatedCents / 100).toFixed(2));
+                const syncBaseline = syncBaselineMap[period.periodKey] ?? true;
+                const varianceCents =
+                  period.settledCents !== null
+                    ? period.settledCents - period.estimatedCents
+                    : null;
+
+                return (
+                  <div
+                    key={period.periodKey}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/8 bg-zinc-900/60 p-4"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-white">{period.periodKey} 计薪周期</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] ${
+                            period.status === 'settled'
+                              ? 'bg-zinc-700/60 text-zinc-300'
+                              : period.status === 'pending_pay'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-sky-500/20 text-sky-300'
+                          }`}
+                        >
+                          {period.status === 'settled'
+                            ? '已核销'
+                            : period.status === 'pending_pay'
+                              ? '待手动核销'
+                              : '进行中'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-zinc-400">
+                        周期：{period.startDate} ~ {period.endDate} · 预计发薪日：
+                        {period.scheduledPayday} · 预估 {formatYuan(period.estimatedCents)}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {period.status === 'settled' ? (
+                        <div className="text-right">
+                          <div className="tabular-money text-sm font-semibold text-zinc-100">
+                            实发 {formatYuan(period.settledCents ?? period.estimatedCents)}
+                          </div>
+                          {varianceCents !== null && varianceCents !== 0 && (
+                            <div
+                              className={`tabular-money text-[11px] ${
+                                varianceCents > 0 ? 'text-emerald-300' : 'text-amber-300'
+                              }`}
+                            >
+                              较预估 {varianceCents > 0 ? '+' : ''}
+                              {formatYuan(varianceCents)}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-end gap-1.5">
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={inputVal}
+                              onChange={(e) =>
+                                setSettleInputs((prev) => ({
+                                  ...prev,
+                                  [period.periodKey]: e.target.value,
+                                }))
+                              }
+                              className="tabular-money w-32 rounded-lg border border-white/12 bg-black/40 px-2.5 py-1.5 text-right text-xs text-white outline-none focus:border-emerald-400"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cents = Math.round(Number(inputVal || 0) * 100);
+                                void settlePeriod(period.periodKey, cents, syncBaseline);
+                                flashTip(
+                                  syncBaseline
+                                    ? `${period.periodKey} 已按实发核销，并同步为下期参考基准`
+                                    : `${period.periodKey} 已按实发核销到账`,
+                                );
+                              }}
+                              className="rounded-lg bg-emerald-500/25 px-3 py-1.5 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35"
+                            >
+                              确认已到账
+                            </button>
+                          </div>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-400">
+                            <input
+                              type="checkbox"
+                              checked={syncBaseline}
+                              onChange={(e) =>
+                                setSyncBaselineMap((prev) => ({
+                                  ...prev,
+                                  [period.periodKey]: e.target.checked,
+                                }))
+                              }
+                              className="h-3.5 w-3.5 accent-emerald-400"
+                            />
+                            <span>顺手将本次实发设为下期参考基准</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add bonus / allowance / deduction entry */}
+            <div className="space-y-3 rounded-2xl border border-white/8 bg-zinc-900/60 p-4">
+              <h2 className="text-sm font-medium text-zinc-300">
+                录入奖金 / 绩效 / 提成 / 出差补贴 / 扣款
+              </h2>
+              <div className="grid grid-cols-4 gap-2">
+                <select
+                  value={entryCategory}
+                  onChange={(e) => setEntryCategory(e.target.value as LedgerEntry['category'])}
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                >
+                  <option value="bonus">奖金</option>
+                  <option value="performance">绩效</option>
+                  <option value="commission">提成</option>
+                  <option value="travel_allowance">出差补贴</option>
+                  <option value="overtime">加班费</option>
+                  <option value="deduction">扣款（自动按负数扣减）</option>
+                  <option value="other">其他</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="说明（如：Q4绩效 / 餐费扣款）"
+                  value={entryTitle}
+                  onChange={(e) => setEntryTitle(e.target.value)}
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="金额（元）"
+                  value={entryYuan}
+                  onChange={(e) => setEntryYuan(e.target.value)}
+                  className="tabular-money rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!entryTitle.trim() || !entryYuan) return;
+                    const amountCents = Math.round(Number(entryYuan) * 100);
+                    const openPeriod =
+                      periods.find((p) => p.status === 'open')?.periodKey ??
+                      new Date().toISOString().slice(0, 7);
+                    void addLedger({
+                      periodKey: openPeriod,
+                      entryDate: new Date().toISOString().slice(0, 10),
+                      category: entryCategory,
+                      title: entryTitle.trim(),
+                      amountCents:
+                        entryCategory === 'deduction'
+                          ? -Math.abs(amountCents)
+                          : amountCents,
+                      includeInToday: false,
+                      settledSeparately: false,
+                      note: null,
+                    });
+                    setEntryTitle('');
+                    setEntryYuan('');
+                    flashTip('已计入本期账本');
+                  }}
+                  className="flex items-center justify-center gap-1 rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-white transition hover:bg-white/15"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>记一笔</span>
+                </button>
+              </div>
+
+              <div className="divide-y divide-white/6 pt-2">
+                {ledger.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-zinc-500">
+                    暂无变动账本记录
+                  </div>
+                ) : (
+                  ledger.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between py-2.5 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          {CATEGORY_LABELS[item.category] ?? item.category}
+                        </span>
+                        <span className="font-medium text-zinc-100">{item.title}</span>
+                        <span className="text-zinc-500">{item.entryDate}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`tabular-money font-semibold ${
+                            item.amountCents >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {item.amountCents >= 0 ? '+' : ''}
+                          {formatYuan(item.amountCents)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void deleteLedger(item.id);
+                            flashTip(`已删除「${item.title}」`);
+                          }}
+                          title="删除该条记录"
+                          className="rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'salary' && (
+          <div className="space-y-6">
+            <h1 className="text-xl font-semibold">薪酬方案与常用加班模板</h1>
+
+            {activeProfile && (
+              <div className="space-y-4 rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-medium text-zinc-200">
+                      参考月到手基准（建议直接填上一次银行卡实发）
+                    </h2>
+                    <p className="mt-0.5 text-xs text-zinc-400">
+                      日常跳数按此基准实时估算，发薪日手动核销时可自动更新为最新实发。
+                    </p>
+                  </div>
+                  {(settledStats.latestCents || settledStats.avg3Cents) && (
+                    <div className="flex items-center gap-2">
+                      {settledStats.latestCents && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMonthlyYuan((settledStats.latestCents! / 100).toFixed(2));
+                            flashTip('已填入上次实发金额，点击保存生效');
+                          }}
+                          className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/20"
+                        >
+                          填入上次实发 {formatYuan(settledStats.latestCents)}
+                        </button>
+                      )}
+                      {settledStats.avg3Cents && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMonthlyYuan((settledStats.avg3Cents! / 100).toFixed(2));
+                            flashTip('已填入近 3 期实发均值，点击保存生效');
+                          }}
+                          className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
+                        >
+                          填入近3期均值 {formatYuan(settledStats.avg3Cents)}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <label className="block space-y-1.5 text-xs">
+                    <span className="text-zinc-400">参考月到手底薪（元，支持小数）</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={monthlyYuan}
+                      onChange={(e) => setMonthlyYuan(e.target.value)}
+                      className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 text-xs">
+                    <span className="text-zinc-400">每月发薪日（次月发上月）</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={paydayDay}
+                      onChange={(e) => setPaydayDay(e.target.value)}
+                      className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                    />
+                  </label>
+                  <label className="block space-y-1.5 text-xs">
+                    <span className="text-zinc-400">日常底薪平摊口径</span>
+                    <select
+                      value={dailyBaseMode}
+                      onChange={(e) => setDailyBaseMode(e.target.value as DailyBaseMode)}
+                      className="w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                    >
+                      <option value="actual_workdays">当月实际工作日平摊（满勤=月薪）</option>
+                      <option value="fixed_2175">固定 21.75 天法定计薪日</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1.5 text-xs">
+                    <span className="text-zinc-400">加班与请假折算基数</span>
+                    <select
+                      value={otLeaveBaseMode}
+                      onChange={(e) => setOtLeaveBaseMode(e.target.value as DailyBaseMode)}
+                      className="w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                    >
+                      <option value="fixed_2175">法定 21.75 天（劳动法常用）</option>
+                      <option value="actual_workdays">跟随当月工作日</option>
+                    </select>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void saveProfile({
+                      ...activeProfile,
+                      monthlyBaseCents: Math.round(Number(monthlyYuan || 0) * 100),
+                      paydayDay: Math.max(1, Math.min(31, Number(paydayDay || 15))),
+                      dailyBaseMode,
+                      otLeaveBaseMode,
+                    });
+                    flashTip('参考月到手基准已保存并实时生效');
+                  }}
+                  className="rounded-xl bg-emerald-500/25 px-4 py-2 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35"
+                >
+                  保存薪酬方案
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-4 rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <h2 className="text-sm font-medium text-zinc-200">常用加班模板（适配偶发固定时段）</h2>
+              <div className="space-y-2">
+                {templates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex items-center justify-between rounded-xl border border-white/8 bg-black/25 px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-amber-200">{tpl.name}</span>
+                      <span className="tabular-money ml-2 text-zinc-300">
+                        {tpl.startHhmm} – {tpl.endHhmm}
+                      </span>
+                      <span className="ml-2 text-zinc-500">
+                        {tpl.autoStopAtEnd ? '到点自动封顶' : '手动停止'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void scheduleOvertimeToday(tpl.id);
+                        flashTip(`已预约今晚「${tpl.name}」`);
+                      }}
+                      className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-amber-200 hover:bg-amber-500/30"
+                    >
+                      今晚套用
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 pt-2">
+                <input
+                  type="text"
+                  value={otName}
+                  onChange={(e) => setOtName(e.target.value)}
+                  placeholder="模板名"
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="time"
+                  value={otStart}
+                  onChange={(e) => setOtStart(e.target.value)}
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="time"
+                  value={otEnd}
+                  onChange={(e) => setOtEnd(e.target.value)}
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-1.5 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void saveTemplate({
+                      id: 0,
+                      name: otName.trim() || '晚间加班',
+                      startHhmm: otStart,
+                      endHhmm: otEnd,
+                      settlementMode: 'paid',
+                      rateMultiplier: 1.5,
+                      fixedHourCents: null,
+                      autoStopAtEnd: true,
+                      sortOrder: templates.length,
+                    });
+                    flashTip('加班模板已新增');
+                  }}
+                  className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15"
+                >
+                  新增模板
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'stealth' && stealth && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-xl font-semibold">低调防社死与隐私保护</h1>
+              <p className="mt-1 text-xs text-zinc-400">
+                软件不截屏、不读剪贴板、不录键鼠，仅检查前台全屏用于自动让出屏幕。
+              </p>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-white/8 bg-zinc-900/60 p-5 text-sm">
+              {[
+                {
+                  key: 'fullscreenAutoHide' as const,
+                  title: '全屏自动避让',
+                  desc: '全屏游戏、看视频或演示 PPT 时自动隐藏悬浮窗，退出全屏后恢复',
+                },
+                {
+                  key: 'excludeFromCapture' as const,
+                  title: '防共享屏幕 / 防截图捕获',
+                  desc: '开启 Win32 原生防捕获，腾讯会议/飞书投屏时对方画面看不到悬浮窗',
+                },
+                {
+                  key: 'doubleTapToRestore' as const,
+                  title: '防误触还原（双连击 / 双击托盘）',
+                  desc: '收进托盘后需连按两次老板键或双击托盘图标才恢复，防旁人在身边手滑弹出',
+                },
+                {
+                  key: 'hideAmount' as const,
+                  title: '金额一键脱敏隐藏',
+                  desc: '将悬浮窗金额替换为 ¥ ••••，仅保留状态',
+                },
+              ].map((item) => (
+                <label
+                  key={item.key}
+                  className="flex cursor-pointer items-center justify-between rounded-xl border border-white/6 bg-black/20 px-4 py-3"
+                >
+                  <div>
+                    <div className="font-medium text-zinc-100">{item.title}</div>
+                    <div className="mt-0.5 text-xs text-zinc-400">{item.desc}</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={stealth[item.key]}
+                    onChange={(e) => {
+                      void updateStealth({ ...stealth, [item.key]: e.target.checked });
+                      flashTip('隐私设置已更新');
+                    }}
+                    className="h-4 w-4 accent-emerald-400"
+                  />
+                </label>
+              ))}
+
+              <div className="flex items-center justify-between rounded-xl border border-white/6 bg-black/20 px-4 py-3">
+                <div>
+                  <div className="font-medium text-zinc-100">悬浮窗外观形态</div>
+                  <div className="mt-0.5 text-xs text-zinc-400">
+                    支持在标准卡片、超窄迷你条与迷你音乐播放器伪装间随时切换
+                  </div>
+                </div>
+                <select
+                  value={stealth.displayMode}
+                  onChange={(e) => {
+                    void updateStealth({
+                      ...stealth,
+                      displayMode: e.target.value as WidgetDisplayMode,
+                    });
+                    flashTip('已切换悬浮窗外观');
+                  }}
+                  className="rounded-lg border border-white/12 bg-zinc-950 px-3 py-1.5 text-xs text-white"
+                >
+                  <option value="card">标准磨砂卡片</option>
+                  <option value="mini">超窄迷你条</option>
+                  <option value="player">音乐播放器伪装</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+use rusqlite::{Connection, Result};
+pub fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(r#"
+CREATE TABLE IF NOT EXISTS salary_profiles(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,effective_from TEXT NOT NULL,pay_mode TEXT NOT NULL DEFAULT 'monthly',monthly_base_cents INTEGER NOT NULL,gross_monthly_cents INTEGER,fixed_deduct_cents INTEGER NOT NULL DEFAULT 0,cycle_start_day INTEGER NOT NULL DEFAULT 1,payday_day INTEGER NOT NULL DEFAULT 15,payday_offset_month INTEGER NOT NULL DEFAULT 1,payday_weekend_rule TEXT NOT NULL DEFAULT 'prev_workday',daily_base_mode TEXT NOT NULL DEFAULT 'actual_workdays',ot_leave_base_mode TEXT NOT NULL DEFAULT 'fixed_2175',standard_work_mins INTEGER NOT NULL DEFAULT 480,schedule_json TEXT NOT NULL,ot_rate_workday REAL NOT NULL DEFAULT 1.5,ot_rate_weekend REAL NOT NULL DEFAULT 2,ot_rate_holiday REAL NOT NULL DEFAULT 3,ot_fixed_hour_cents INTEGER,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS calendar_overrides(date_str TEXT PRIMARY KEY,day_type TEXT NOT NULL,note TEXT,source TEXT NOT NULL DEFAULT 'user');
+CREATE TABLE IF NOT EXISTS pay_periods(id INTEGER PRIMARY KEY AUTOINCREMENT,period_key TEXT UNIQUE NOT NULL,start_date TEXT NOT NULL,end_date TEXT NOT NULL,scheduled_payday TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',settled_at TEXT,settled_cents INTEGER);
+CREATE TABLE IF NOT EXISTS attendance_days(date_str TEXT PRIMARY KEY,period_key TEXT NOT NULL,effective_day_type TEXT NOT NULL,is_manual_override INTEGER NOT NULL DEFAULT 0,leave_type TEXT,leave_pay_ratio REAL NOT NULL DEFAULT 1,comp_off_delta_mins INTEGER NOT NULL DEFAULT 0,note TEXT);
+CREATE TABLE IF NOT EXISTS work_sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,date_str TEXT NOT NULL,session_type TEXT NOT NULL,start_ts INTEGER NOT NULL,end_ts INTEGER,rate_multiplier REAL NOT NULL DEFAULT 1,origin TEXT NOT NULL DEFAULT 'auto',note TEXT);
+CREATE TABLE IF NOT EXISTS ledger_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,period_key TEXT NOT NULL,entry_date TEXT NOT NULL,category TEXT NOT NULL,title TEXT NOT NULL,amount_cents INTEGER NOT NULL,include_in_today INTEGER NOT NULL DEFAULT 0,settled_separately INTEGER NOT NULL DEFAULT 0,note TEXT,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS overtime_templates(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,start_hhmm TEXT NOT NULL,end_hhmm TEXT NOT NULL,settlement_mode TEXT NOT NULL DEFAULT 'paid',rate_multiplier REAL,fixed_hour_cents INTEGER,auto_stop_at_end INTEGER NOT NULL DEFAULT 1,sort_order INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scheduled_overtimes(id INTEGER PRIMARY KEY AUTOINCREMENT,date_str TEXT NOT NULL,template_id INTEGER NOT NULL,start_ts INTEGER NOT NULL,end_ts INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',FOREIGN KEY(template_id) REFERENCES overtime_templates(id));
+CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value_json TEXT NOT NULL);
+"#)
+}

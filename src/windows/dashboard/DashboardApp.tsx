@@ -22,7 +22,8 @@ import {
   Trash2,
   Wallet,
 } from 'lucide-react';
-import { tickflowApi } from '@/services/tauri';
+import { isTauriRuntime, tickflowApi } from '@/services/tauri';
+import type { Update } from '@tauri-apps/plugin-updater';
 import {
   formatYuan,
   useInterpolatedTicker,
@@ -186,21 +187,91 @@ export function DashboardApp() {
   const [settleInputs, setSettleInputs] = useState<Record<string, string>>({});
   const [syncBaselineMap, setSyncBaselineMap] = useState<Record<string, boolean>>({});
 
-  // Manual update check state (strictly user-triggered)
+  // Manual update check & in-app silent updater state (strictly user-triggered)
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [nativeUpdate, setNativeUpdate] = useState<Update | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateStage, setUpdateStage] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     setUpdateError(null);
+    setNativeUpdate(null);
+    setUpdateProgress(null);
+    setUpdateStage(null);
     try {
+      if (isTauriRuntime()) {
+        try {
+          const { check } = await import('@tauri-apps/plugin-updater');
+          const upd = await check();
+          if (upd) {
+            setNativeUpdate(upd);
+            setUpdateResult({
+              currentVersion: upd.currentVersion,
+              latestVersion: upd.version,
+              hasUpdate: true,
+              releaseTitle: `薪流 TickFlow v${upd.version}`,
+              releaseNotes: upd.body ?? '',
+              releaseUrl: `https://github.com/bana3biscuit/TickFlow/releases/tag/v${upd.version}`,
+              installerUrl: null,
+            });
+            return;
+          }
+          setUpdateResult({
+            currentVersion: '0.2.1',
+            latestVersion: '0.2.1',
+            hasUpdate: false,
+            releaseTitle: '薪流 TickFlow v0.2.1',
+            releaseNotes: '',
+            releaseUrl: 'https://github.com/bana3biscuit/TickFlow/releases',
+            installerUrl: null,
+          });
+          return;
+        } catch {
+          // Fallback to GitHub Releases API check if latest.json is unavailable
+        }
+      }
       const res = await tickflowApi.checkForUpdates();
       setUpdateResult(res);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallNativeUpdate = async () => {
+    if (!nativeUpdate || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress(0);
+    setUpdateStage('正在下载更新包…');
+    try {
+      let downloaded = 0;
+      let total = 0;
+      await nativeUpdate.downloadAndInstall((event) => {
+        if (event.event === 'Started') {
+          total = event.data.contentLength ?? 0;
+          setUpdateStage('正在下载更新包…');
+        } else if (event.event === 'Progress') {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            setUpdateProgress(Math.min(100, Math.round((downloaded / total) * 100)));
+          }
+        } else if (event.event === 'Finished') {
+          setUpdateProgress(100);
+          setUpdateStage('下载完成，正在安装并重启…');
+        }
+      });
+      const { relaunch } = await import('@tauri-apps/plugin-process');
+      await relaunch();
+    } catch (err) {
+      setUpdateError(`应用内更新失败：${err instanceof Error ? err.message : String(err)}`);
+      setInstallingUpdate(false);
+      setUpdateStage(null);
     }
   };
 
@@ -1612,7 +1683,7 @@ export function DashboardApp() {
                     关于与手动检查更新
                   </div>
                   <div className="mt-0.5 text-xs text-zinc-400">
-                    当前版本 v{updateResult?.currentVersion ?? '0.2.0'} · 平时零后台联网，仅在点击检查时请求一次 GitHub Releases 公开接口。
+                    当前版本 v{updateResult?.currentVersion ?? '0.2.1'} · 平时零后台联网，仅在点击检查时请求一次更新清单，支持应用内一键静默更新。
                   </div>
                 </div>
                 <button
@@ -1646,8 +1717,35 @@ export function DashboardApp() {
                           {updateResult.releaseNotes}
                         </p>
                       )}
+                      {installingUpdate && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-[11px] text-emerald-300">
+                            <span>{updateStage ?? '正在更新…'}</span>
+                            {updateProgress !== null && (
+                              <span className="tabular-money">{updateProgress}%</span>
+                            )}
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                            <div
+                              className="h-full rounded-full bg-emerald-400 transition-all"
+                              style={{ width: `${updateProgress ?? 15}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                       <div className="flex items-center gap-2 pt-1">
-                        {updateResult.installerUrl && (
+                        {nativeUpdate && (
+                          <button
+                            type="button"
+                            disabled={installingUpdate}
+                            onClick={() => void handleInstallNativeUpdate()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/25 px-3 py-1.5 font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35 disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>{installingUpdate ? '正在静默更新…' : '应用内一键更新并重启'}</span>
+                          </button>
+                        )}
+                        {!nativeUpdate && updateResult.installerUrl && (
                           <button
                             type="button"
                             onClick={() =>

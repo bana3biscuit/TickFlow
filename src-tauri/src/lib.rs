@@ -26,6 +26,8 @@ use crate::system::webhook::WebhookServerHandle;
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // Portable local-first SQLite beside executable/workspace (keeps data off C: drive)
             let data_dir = std::env::current_exe()

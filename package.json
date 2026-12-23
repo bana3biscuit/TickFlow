@@ -1,7 +1,7 @@
 {
   "name": "tickflow",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "薪流 (TickFlow) - 纯离线、低调防社死的真实薪酬与考勤桌面悬浮工具",
   "type": "module",
   "scripts": {
@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

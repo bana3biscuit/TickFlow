@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for TickFlow widget and dashboard windows",
-  "windows": ["widget", "dashboard"],
+  "windows": ["widget", "dashboard", "summary"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
@@ -12,6 +12,8 @@
     "core:window:allow-set-size",
     "core:window:allow-set-always-on-top",
     "core:window:allow-set-focus",
-    "core:event:default"
+    "core:event:default",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

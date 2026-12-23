@@ -27,13 +27,18 @@ impl<'a> Repository<'a> {
                     slot_type: "work".into(),
                 },
                 ScheduleSlot {
+                    start: "12:00".into(),
+                    end: "13:30".into(),
+                    slot_type: "lunch".into(),
+                },
+                ScheduleSlot {
                     start: "13:30".into(),
                     end: "18:00".into(),
                     slot_type: "work".into(),
                 },
             ])
             .unwrap();
-            self.conn.execute("INSERT INTO salary_profiles(name,effective_from,pay_mode,monthly_base_cents,fixed_deduct_cents,cycle_start_day,payday_day,payday_offset_month,payday_weekend_rule,daily_base_mode,ot_leave_base_mode,standard_work_mins,schedule_json,created_at) VALUES('默认方案',date('now'),'monthly',1500000,0,1,15,1,'prev_workday','actual_workdays','fixed_2175',480,?,datetime('now'))",[schedule])?;
+            self.conn.execute("INSERT INTO salary_profiles(name,effective_from,pay_mode,monthly_base_cents,fixed_deduct_cents,cycle_start_day,payday_day,payday_offset_month,payday_weekend_rule,daily_base_mode,ot_leave_base_mode,standard_work_mins,schedule_json,created_at) VALUES('默认方案',date('now'),'monthly',1500000,0,1,15,1,'prev_workday','actual_workdays','fixed_2175',450,?,datetime('now'))",[schedule])?;
         }
         if self
             .conn
@@ -398,6 +403,90 @@ impl<'a> Repository<'a> {
                 estimated_cents: r.get(6)?,
                 settled_cents: r.get(7)?,
                 settled_at: r.get(8)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn save_work_summary(&self, rec: &WorkSummaryRecord) -> Result<i64> {
+        if rec.summary_type == "daily" {
+            // Upsert daily summary per date so manual re-clock-out updates the same day's record
+            if let Some(existing_id) = self
+                .conn
+                .query_row(
+                    "SELECT id FROM daily_summaries WHERE date_str=? AND summary_type='daily' ORDER BY id DESC LIMIT 1",
+                    [&rec.date_str],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                self.conn.execute(
+                    "UPDATE daily_summaries SET duration_secs=?, earned_cents=?, slack_secs=?, slack_cents=?, created_at=datetime('now','localtime') WHERE id=?",
+                    params![
+                        rec.duration_secs,
+                        rec.earned_cents,
+                        rec.slack_secs,
+                        rec.slack_cents,
+                        existing_id
+                    ],
+                )?;
+                return Ok(existing_id);
+            }
+        }
+        self.conn.execute(
+            "INSERT INTO daily_summaries(date_str,summary_type,duration_secs,earned_cents,slack_secs,slack_cents,overtime_label,rate_multiplier,created_at) VALUES(?,?,?,?,?,?,?,?,datetime('now','localtime'))",
+            params![
+                rec.date_str,
+                rec.summary_type,
+                rec.duration_secs,
+                rec.earned_cents,
+                rec.slack_secs,
+                rec.slack_cents,
+                rec.overtime_label,
+                rec.rate_multiplier
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_summaries_for_date(&self, date_str: &str) -> Result<Vec<WorkSummaryRecord>> {
+        let mut st = self.conn.prepare(
+            "SELECT id,date_str,summary_type,duration_secs,earned_cents,slack_secs,slack_cents,overtime_label,rate_multiplier,created_at FROM daily_summaries WHERE date_str=? ORDER BY id DESC",
+        )?;
+        let rows = st.query_map([date_str], |r| {
+            Ok(WorkSummaryRecord {
+                id: r.get(0)?,
+                date_str: r.get(1)?,
+                summary_type: r.get(2)?,
+                duration_secs: r.get(3)?,
+                earned_cents: r.get(4)?,
+                slack_secs: r.get(5)?,
+                slack_cents: r.get(6)?,
+                overtime_label: r.get(7)?,
+                rate_multiplier: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn list_summaries_for_month(&self, prefix_ym: &str) -> Result<Vec<WorkSummaryRecord>> {
+        let pattern = format!("{prefix_ym}-%");
+        let mut st = self.conn.prepare(
+            "SELECT id,date_str,summary_type,duration_secs,earned_cents,slack_secs,slack_cents,overtime_label,rate_multiplier,created_at FROM daily_summaries WHERE date_str LIKE ? ORDER BY date_str ASC, id ASC",
+        )?;
+        let rows = st.query_map([pattern], |r| {
+            Ok(WorkSummaryRecord {
+                id: r.get(0)?,
+                date_str: r.get(1)?,
+                summary_type: r.get(2)?,
+                duration_secs: r.get(3)?,
+                earned_cents: r.get(4)?,
+                slack_secs: r.get(5)?,
+                slack_cents: r.get(6)?,
+                overtime_label: r.get(7)?,
+                rate_multiplier: r.get(8)?,
+                created_at: r.get(9)?,
             })
         })?;
         rows.collect()

@@ -139,3 +139,74 @@ pub struct TickerSnapshot {
     pub hide_amount: bool,
     pub display_mode: WidgetDisplayMode,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSummaryRecord {
+    pub id: i64,
+    pub date_str: String,
+    pub summary_type: String, // "daily" | "overtime"
+    pub duration_secs: i64,
+    pub earned_cents: i64,
+    pub slack_secs: i64,
+    pub slack_cents: i64,
+    pub overtime_label: Option<String>,
+    pub rate_multiplier: Option<f64>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthlyRichSummary {
+    pub period_key: String,
+    pub year: i32,
+    pub month: u32,
+    pub total_work_days: i64,
+    pub total_work_secs: i64,
+    pub total_base_earned_cents: i64,
+    pub total_overtime_sessions: i64,
+    pub total_overtime_secs: i64,
+    pub total_overtime_earned_cents: i64,
+    pub total_slack_secs: i64,
+    pub total_slack_cents: i64,
+    pub ledger_bonus_cents: i64,
+    pub ledger_deduction_cents: i64,
+    pub grand_total_earned_cents: i64,
+    pub target_monthly_cents: i64,
+    pub completion_percent: f64,
+    pub avg_daily_earned_cents: i64,
+    pub share_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryPopupPayload {
+    pub kind: String, // "daily" | "overtime" | "monthly"
+    pub hide_amount: bool,
+    pub daily: Option<WorkSummaryRecord>,
+    pub monthly: Option<MonthlyRichSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookSettings {
+    pub enabled: bool,
+    pub port: u16,
+    pub token: String,
+    pub bind_lan: bool,
+    pub last_event_text: Option<String>,
+    pub last_event_at: Option<String>,
+}
+
+impl Default for WebhookSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 17890,
+            token: "tickflow2026".to_string(),
+            bind_lan: true,
+            last_event_text: None,
+            last_event_at: None,
+        }
+    }
+}

@@ -10,19 +10,16 @@ pub fn is_foreground_fullscreen() -> bool {
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::UI::Shell::{
-        SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
-        QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
+        GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowLongW,
+        GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, WS_CAPTION,
     };
 
     unsafe {
         if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_BUSY
-                || state == QUNS_RUNNING_D3D_FULL_SCREEN
-                || state == QUNS_PRESENTATION_MODE
-            {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
                 return true;
             }
         }
@@ -35,7 +32,14 @@ pub fn is_foreground_fullscreen() -> bool {
             return false;
         }
 
-        // Exclude Windows desktop shell classes (Progman / WorkerW)
+        // Never treat our own application windows (e.g. maximized dashboard) as fullscreen
+        let mut fg_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+        if fg_pid == std::process::id() {
+            return false;
+        }
+
+        // Exclude Windows desktop shell classes (Progman / WorkerW / Taskbar)
         let mut class_buf = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut class_buf);
         if len > 0 {
@@ -43,6 +47,13 @@ pub fn is_foreground_fullscreen() -> bool {
             if class_name == "Progman" || class_name == "WorkerW" || class_name == "Shell_TrayWnd" {
                 return false;
             }
+        }
+
+        // A normal maximized window with a title bar (WS_CAPTION) is NOT fullscreen.
+        // Only borderless windows covering the entire monitor are true fullscreen apps/videos.
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CAPTION.0) == WS_CAPTION.0 {
+            return false;
         }
 
         let mut win_rect = RECT::default();

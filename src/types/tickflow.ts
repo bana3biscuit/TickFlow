@@ -150,3 +150,53 @@ export interface UpdateCheckResult {
   releaseUrl: string;
   installerUrl: string | null;
 }
+
+export interface WorkSummaryRecord {
+  id: number;
+  dateStr: string;
+  summaryType: 'daily' | 'overtime';
+  durationSecs: number;
+  earnedCents: number;
+  slackSecs: number;
+  slackCents: number;
+  overtimeLabel: string | null;
+  rateMultiplier: number | null;
+  createdAt: string;
+}
+
+export interface MonthlyRichSummary {
+  periodKey: string;
+  year: number;
+  month: number;
+  totalWorkDays: number;
+  totalWorkSecs: number;
+  totalBaseEarnedCents: number;
+  totalOvertimeSessions: number;
+  totalOvertimeSecs: number;
+  totalOvertimeEarnedCents: number;
+  totalSlackSecs: number;
+  totalSlackCents: number;
+  ledgerBonusCents: number;
+  ledgerDeductionCents: number;
+  grandTotalEarnedCents: number;
+  targetMonthlyCents: number;
+  completionPercent: number;
+  avgDailyEarnedCents: number;
+  shareText: string;
+}
+
+export interface SummaryPopupPayload {
+  kind: 'daily' | 'overtime' | 'monthly';
+  hideAmount: boolean;
+  daily: WorkSummaryRecord | null;
+  monthly: MonthlyRichSummary | null;
+}
+
+export interface WebhookSettings {
+  enabled: boolean;
+  port: number;
+  token: string;
+  bindLan: boolean;
+  lastEventText: string | null;
+  lastEventAt: string | null;
+}

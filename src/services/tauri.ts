@@ -2,14 +2,18 @@ import type {
   CalendarDayInfo,
   DayType,
   LedgerEntry,
+  MonthlyRichSummary,
   OvertimeTemplate,
   PayPeriodSummary,
   SalaryProfile,
   StealthSettings,
+  SummaryPopupPayload,
   TickerSnapshot,
   UpdateCheckResult,
+  WebhookSettings,
   WidgetDisplayMode,
   WorkState,
+  WorkSummaryRecord,
 } from '@/types/tickflow';
 
 declare global {
@@ -488,6 +492,154 @@ export const tickflowApi = {
         cb(event.payload);
       });
       return unlisten;
+    }
+    return () => {};
+  },
+
+  async getWebhookSettings(): Promise<WebhookSettings> {
+    if (isTauriRuntime()) {
+      return invokeCmd<WebhookSettings>('get_webhook_settings');
+    }
+    return {
+      enabled: false,
+      port: 17890,
+      token: 'tickflow2026',
+      bindLan: true,
+      lastEventText: null,
+      lastEventAt: null,
+    };
+  },
+
+  async updateWebhookSettings(settings: WebhookSettings): Promise<WebhookSettings> {
+    if (isTauriRuntime()) {
+      return invokeCmd<WebhookSettings>('update_webhook_settings', { settings });
+    }
+    return settings;
+  },
+
+  async getLocalIpAddress(): Promise<string> {
+    if (isTauriRuntime()) {
+      return invokeCmd<string>('get_local_ip_address');
+    }
+    return '192.168.1.100';
+  },
+
+  async testWebhookAction(action: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invokeCmd<string>('test_webhook_action', { action });
+    }
+    return `浏览器预览：已模拟执行 ${action}`;
+  },
+
+  async getDailySummaries(dateStr: string): Promise<WorkSummaryRecord[]> {
+    if (isTauriRuntime()) {
+      return invokeCmd<WorkSummaryRecord[]>('get_daily_summaries', { dateStr });
+    }
+    return [];
+  },
+
+  async getMonthlySummary(year?: number, month?: number): Promise<MonthlyRichSummary> {
+    if (isTauriRuntime()) {
+      return invokeCmd<MonthlyRichSummary>('get_monthly_summary', {
+        year: year ?? null,
+        month: month ?? null,
+      });
+    }
+    const now = new Date();
+    const y = year ?? (now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear());
+    const m = month ?? (now.getMonth() === 0 ? 12 : now.getMonth());
+    return {
+      periodKey: `${y}-${String(m).padStart(2, '0')}`,
+      year: y,
+      month: m,
+      totalWorkDays: 22,
+      totalWorkSecs: 22 * 8 * 3600,
+      totalBaseEarnedCents: 1500000,
+      totalOvertimeSessions: 3,
+      totalOvertimeSecs: 9 * 3600,
+      totalOvertimeEarnedCents: 112000,
+      totalSlackSecs: 5400,
+      totalSlackCents: 12800,
+      ledgerBonusCents: 120000,
+      ledgerDeductionCents: 0,
+      grandTotalEarnedCents: 1732000,
+      targetMonthlyCents: 1500000,
+      completionPercent: 115.5,
+      avgDailyEarnedCents: 78727,
+      shareText: `【薪流 TickFlow · ${y}年${m}月战报】预览数据`,
+    };
+  },
+
+  async showSummaryPopup(
+    kind: 'daily' | 'overtime' | 'monthly',
+    year?: number,
+    month?: number,
+  ): Promise<SummaryPopupPayload> {
+    if (isTauriRuntime()) {
+      return invokeCmd<SummaryPopupPayload>('show_summary_popup', {
+        kind,
+        year: year ?? null,
+        month: month ?? null,
+      });
+    }
+    return {
+      kind,
+      hideAmount: mockHideAmount,
+      daily:
+        kind === 'monthly'
+          ? null
+          : {
+              id: 1,
+              dateStr: new Date().toISOString().slice(0, 10),
+              summaryType: kind,
+              durationSecs: kind === 'overtime' ? 7200 : 28800,
+              earnedCents: kind === 'overtime' ? 24500 : 68180,
+              slackSecs: kind === 'overtime' ? 0 : 900,
+              slackCents: kind === 'overtime' ? 0 : 2130,
+              overtimeLabel: kind === 'overtime' ? '晚间加班 19:00-21:00' : null,
+              rateMultiplier: kind === 'overtime' ? 1.5 : null,
+              createdAt: new Date().toISOString(),
+            },
+      monthly: kind === 'monthly' ? await this.getMonthlySummary(year, month) : null,
+    };
+  },
+
+  async getPendingSummary(): Promise<SummaryPopupPayload | null> {
+    if (isTauriRuntime()) {
+      return invokeCmd<SummaryPopupPayload | null>('get_pending_summary');
+    }
+    return null;
+  },
+
+  async closeSummaryWindow(): Promise<void> {
+    if (isTauriRuntime()) {
+      await invokeCmd<void>('close_summary_window');
+    }
+  },
+
+  async backfillTodayStartTime(startHhmm: string): Promise<TickerSnapshot> {
+    if (isTauriRuntime()) {
+      return invokeCmd<TickerSnapshot>('backfill_today_start_time', { startHhmm });
+    }
+    return buildMockSnapshot();
+  },
+
+  async subscribeSummaryShow(cb: (payload: SummaryPopupPayload) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen<SummaryPopupPayload>('summary:show', (event) => {
+        cb(event.payload);
+      });
+    }
+    return () => {};
+  },
+
+  async subscribeWebhookUpdated(cb: (settings: WebhookSettings) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen<WebhookSettings>('webhook:updated', (event) => {
+        cb(event.payload);
+      });
     }
     return () => {};
   },

@@ -23,6 +23,7 @@ export default defineConfig({
       input: {
         dashboard: resolve(__dirname, 'index.html'),
         widget: resolve(__dirname, 'widget.html'),
+        summary: resolve(__dirname, 'summary.html'),
       },
     },
   },

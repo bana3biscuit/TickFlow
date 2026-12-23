@@ -5,6 +5,92 @@ pub struct OvertimeInterval {
     pub start: NaiveDateTime,
     pub end: NaiveDateTime,
 }
+pub fn calc_schedule_work_mins(schedule: &[ScheduleSlot]) -> u32 {
+    let mut total: i64 = 0;
+    for slot in schedule {
+        if slot.slot_type != "work" {
+            continue;
+        }
+        if let (Ok(st), Ok(en)) = (
+            NaiveTime::parse_from_str(&slot.start, "%H:%M"),
+            NaiveTime::parse_from_str(&slot.end, "%H:%M"),
+        ) {
+            let mins = (en - st).num_minutes();
+            if mins > 0 {
+                total += mins;
+            }
+        }
+    }
+    if total > 0 {
+        total as u32
+    } else {
+        480
+    }
+}
+
+pub fn elapsed_scheduled_work_secs_before(now: NaiveDateTime, profile: &SalaryProfile) -> f64 {
+    let today = now.date();
+    let mut total_secs: i64 = 0;
+    for slot in &profile.schedule {
+        if slot.slot_type != "work" {
+            continue;
+        }
+        if let (Ok(st), Ok(en)) = (
+            NaiveTime::parse_from_str(&slot.start, "%H:%M"),
+            NaiveTime::parse_from_str(&slot.end, "%H:%M"),
+        ) {
+            let s_dt = today.and_time(st);
+            let e_dt = today.and_time(en);
+            if e_dt <= s_dt {
+                continue;
+            }
+            if now >= e_dt {
+                total_secs += (e_dt - s_dt).num_seconds();
+            } else if now > s_dt {
+                total_secs += (now - s_dt).num_seconds();
+            }
+        }
+    }
+    total_secs.max(0) as f64
+}
+
+pub fn elapsed_work_secs_from_custom_start(
+    now: NaiveDateTime,
+    start_hhmm: &str,
+    profile: &SalaryProfile,
+) -> Option<f64> {
+    let start_time = NaiveTime::parse_from_str(start_hhmm.trim(), "%H:%M").ok()?;
+    let today = now.date();
+    let start_dt = today.and_time(start_time);
+    if now <= start_dt {
+        return Some(0.0);
+    }
+
+    let mut total_secs = (now - start_dt).num_seconds();
+    // Subtract any overlap with configured lunch slots between [start_dt, now]
+    for slot in &profile.schedule {
+        if slot.slot_type != "lunch" {
+            continue;
+        }
+        if let (Ok(st), Ok(en)) = (
+            NaiveTime::parse_from_str(&slot.start, "%H:%M"),
+            NaiveTime::parse_from_str(&slot.end, "%H:%M"),
+        ) {
+            let l_start = today.and_time(st);
+            let l_end = today.and_time(en);
+            if l_end <= l_start {
+                continue;
+            }
+            let ov_start = start_dt.max(l_start);
+            let ov_end = now.min(l_end);
+            if ov_end > ov_start {
+                total_secs -= (ov_end - ov_start).num_seconds();
+            }
+        }
+    }
+    Some(total_secs.max(0) as f64)
+}
+
 pub fn parse_overtime_interval(
     date: NaiveDate,
     start: &str,
@@ -129,7 +215,7 @@ pub fn build_ticker_snapshot(
     let rate = rate_cents_per_sec(profile, calendar, date, state, mult);
     let now = NaiveDateTime::from_timestamp_millis(timestamp_ms)
         .unwrap_or_else(|| date.and_hms_opt(0, 0, 0).unwrap());
-    let today_float = settled_today + rate * ((timestamp_ms as f64 / 1000.0) % 86400.0);
+    let today_float = settled_today;
     let suggestion = templates
         .iter()
         .find(|t| {
@@ -200,5 +286,51 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let x = parse_overtime_interval(d, "22:00", "01:00").unwrap();
         assert_eq!((x.end - x.start).num_hours(), 3)
+    }
+
+    #[test]
+    fn custom_start_subtracts_lunch() {
+        let d = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let profile = SalaryProfile {
+            id: 1,
+            name: "test".into(),
+            effective_from: "2026-01-01".into(),
+            pay_mode: "monthly".into(),
+            monthly_base_cents: 1500000,
+            gross_monthly_cents: None,
+            fixed_deduct_cents: 0,
+            cycle_start_day: 1,
+            payday_day: 15,
+            payday_offset_month: 1,
+            payday_weekend_rule: PaydayWeekendRule::Exact,
+            daily_base_mode: DailyBaseMode::ActualWorkdays,
+            ot_leave_base_mode: DailyBaseMode::Fixed2175,
+            standard_work_mins: 450,
+            schedule: vec![
+                ScheduleSlot {
+                    start: "09:00".into(),
+                    end: "12:00".into(),
+                    slot_type: "work".into(),
+                },
+                ScheduleSlot {
+                    start: "12:00".into(),
+                    end: "13:30".into(),
+                    slot_type: "lunch".into(),
+                },
+                ScheduleSlot {
+                    start: "13:30".into(),
+                    end: "18:00".into(),
+                    slot_type: "work".into(),
+                },
+            ],
+            ot_rate_workday: 1.5,
+            ot_rate_weekend: 2.0,
+            ot_rate_holiday: 3.0,
+            ot_fixed_hour_cents: None,
+        };
+        // From 08:00 to 14:30 = 6.5h minus 1.5h lunch = 5.0h = 18000s
+        let now = d.and_hms_opt(14, 30, 0).unwrap();
+        let secs = elapsed_work_secs_from_custom_start(now, "08:00", &profile).unwrap();
+        assert_eq!(secs as i64, 18000);
     }
 }

@@ -1,19 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Coffee,
+  Copy,
   Download,
   ExternalLink,
   LayoutDashboard,
+  Link2,
   Moon,
   Plus,
   RefreshCw,
   Shield,
   Sliders,
+  Sun,
   Trash2,
   Wallet,
 } from 'lucide-react';
@@ -27,19 +32,39 @@ import type {
   DailyBaseMode,
   DayType,
   LedgerEntry,
+  ScheduleSlot,
   UpdateCheckResult,
+  WebhookSettings,
   WidgetDisplayMode,
+  WorkSummaryRecord,
 } from '@/types/tickflow';
 
-type TabKey = 'overview' | 'calendar' | 'ledger' | 'salary' | 'stealth';
+type TabKey = 'overview' | 'calendar' | 'ledger' | 'salary' | 'wecom' | 'stealth';
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: typeof LayoutDashboard }[] = [
   { key: 'overview', label: '概览与今日', icon: LayoutDashboard },
   { key: 'calendar', label: '考勤日历', icon: CalendarDays },
   { key: 'ledger', label: '账本与核销', icon: Wallet },
-  { key: 'salary', label: '薪酬与加班模板', icon: Sliders },
+  { key: 'salary', label: '薪酬与排班', icon: Sliders },
+  { key: 'wecom', label: '企微打卡联动', icon: Link2 },
   { key: 'stealth', label: '低调与隐私', icon: Shield },
 ];
+
+function parseHhmmMins(hhmm: string): number | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function formatDurationShort(totalSecs: number): string {
+  const s = Math.max(0, Math.round(totalSecs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h > 0 && m > 0) return `${h}小时${m}分`;
+  if (h > 0) return `${h}小时`;
+  if (m > 0) return `${m}分钟`;
+  return `${s}秒`;
+}
 
 const CATEGORY_LABELS: Record<LedgerEntry['category'], string> = {
   bonus: '奖金',
@@ -92,6 +117,7 @@ export function DashboardApp() {
     ledger,
     monthDays,
     bootstrapDashboard,
+    setSnapshot,
     saveProfile,
     saveTemplate,
     scheduleOvertimeToday,
@@ -121,7 +147,30 @@ export function DashboardApp() {
   const [paydayDay, setPaydayDay] = useState('15');
   const [dailyBaseMode, setDailyBaseMode] = useState<DailyBaseMode>('actual_workdays');
   const [otLeaveBaseMode, setOtLeaveBaseMode] = useState<DailyBaseMode>('fixed_2175');
+  const [workStart, setWorkStart] = useState('09:00');
+  const [workEnd, setWorkEnd] = useState('18:00');
+  const [hasLunch, setHasLunch] = useState(true);
+  const [lunchStart, setLunchStart] = useState('12:00');
+  const [lunchEnd, setLunchEnd] = useState('13:30');
   const [savedTip, setSavedTip] = useState<string | null>(null);
+
+  // Selected day saved summaries
+  const [selectedDaySummaries, setSelectedDaySummaries] = useState<WorkSummaryRecord[]>([]);
+
+  // Backfill custom start time today (e.g. client site visit at 08:00)
+  const [customStartTime, setCustomStartTime] = useState('08:00');
+
+  // WeCom local webhook settings
+  const [webhook, setWebhook] = useState<WebhookSettings>({
+    enabled: false,
+    port: 17890,
+    token: 'tickflow2026',
+    bindLan: true,
+    lastEventText: null,
+    lastEventAt: null,
+  });
+  const [localIp, setLocalIp] = useState('127.0.0.1');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Overtime template quick editor
   const [otName, setOtName] = useState('晚间加班');
@@ -157,7 +206,33 @@ export function DashboardApp() {
 
   useEffect(() => {
     void bootstrapDashboard();
-  }, [bootstrapDashboard]);
+    void tickflowApi.getWebhookSettings().then(setWebhook).catch(() => {});
+    void tickflowApi.getLocalIpAddress().then(setLocalIp).catch(() => {});
+
+    let unlistenSnap: (() => void) | undefined;
+    let unlistenWh: (() => void) | undefined;
+    void tickflowApi.subscribeSnapshot((next) => setSnapshot(next)).then((fn) => {
+      unlistenSnap = fn;
+    });
+    void tickflowApi.subscribeWebhookUpdated((next) => setWebhook(next)).then((fn) => {
+      unlistenWh = fn;
+    });
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void tickflowApi.getTickerSnapshot().then((snap) => setSnapshot(snap)).catch(() => {});
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      unlistenSnap?.();
+      unlistenWh?.();
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [bootstrapDashboard, setSnapshot]);
 
   useEffect(() => {
     if (tab === 'calendar') {
@@ -166,13 +241,75 @@ export function DashboardApp() {
   }, [tab, calYear, calMonth, loadMonthCalendar]);
 
   useEffect(() => {
+    if (tab === 'calendar' && selectedDateStr) {
+      void tickflowApi
+        .getDailySummaries(selectedDateStr)
+        .then(setSelectedDaySummaries)
+        .catch(() => setSelectedDaySummaries([]));
+    }
+  }, [tab, selectedDateStr]);
+
+  useEffect(() => {
     if (activeProfile) {
       setMonthlyYuan(String((activeProfile.monthlyBaseCents / 100).toFixed(2).replace(/\.00$/, '')));
       setPaydayDay(String(activeProfile.paydayDay));
       setDailyBaseMode(activeProfile.dailyBaseMode);
       setOtLeaveBaseMode(activeProfile.otLeaveBaseMode);
+
+      const workSlots = activeProfile.schedule.filter((s) => s.type === 'work');
+      const lunchSlot = activeProfile.schedule.find((s) => s.type === 'lunch');
+      if (workSlots.length >= 2) {
+        setWorkStart(workSlots[0].start);
+        setWorkEnd(workSlots[workSlots.length - 1].end);
+        setHasLunch(true);
+        setLunchStart(lunchSlot?.start ?? workSlots[0].end);
+        setLunchEnd(lunchSlot?.end ?? workSlots[1].start);
+      } else if (workSlots.length === 1) {
+        setWorkStart(workSlots[0].start);
+        setWorkEnd(workSlots[0].end);
+        setHasLunch(false);
+      }
     }
   }, [activeProfile]);
+
+  const computedWorkMins = useMemo(() => {
+    const ws = parseHhmmMins(workStart);
+    const we = parseHhmmMins(workEnd);
+    if (ws === null || we === null || we <= ws) return 480;
+    let total = we - ws;
+    if (hasLunch) {
+      const ls = parseHhmmMins(lunchStart);
+      const le = parseHhmmMins(lunchEnd);
+      if (ls !== null && le !== null && le > ls && ls >= ws && le <= we) {
+        total -= le - ls;
+      }
+    }
+    return Math.max(60, total);
+  }, [workStart, workEnd, hasLunch, lunchStart, lunchEnd]);
+
+  const buildScheduleSlots = (): ScheduleSlot[] => {
+    const ws = parseHhmmMins(workStart);
+    const we = parseHhmmMins(workEnd);
+    const ls = parseHhmmMins(lunchStart);
+    const le = parseHhmmMins(lunchEnd);
+    if (
+      hasLunch &&
+      ws !== null &&
+      we !== null &&
+      ls !== null &&
+      le !== null &&
+      ls > ws &&
+      le > ls &&
+      we > le
+    ) {
+      return [
+        { start: workStart, end: lunchStart, type: 'work' },
+        { start: lunchStart, end: lunchEnd, type: 'lunch' },
+        { start: lunchEnd, end: workEnd, type: 'work' },
+      ];
+    }
+    return [{ start: workStart, end: workEnd, type: 'work' }];
+  };
 
   const flashTip = (msg: string) => {
     setSavedTip(msg);
@@ -331,6 +468,107 @@ export function DashboardApp() {
                 </div>
                 <div className="mt-1 text-xs text-zinc-400">
                   累计 {Math.floor((snapshot?.todaySlackSecs ?? 0) / 60)} 分钟
+                </div>
+              </div>
+            </div>
+
+            {/* Daily & Monthly 15th Summary Quick Triggers */}
+            <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-medium text-emerald-200">
+                    <Award className="h-4 w-4" />
+                    下班总结、加班战果与 15 号月度战报
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    正常下班自动弹出精简核心总结，加班结束单独弹出加班总结；每月 15 号自动汇总上月丰富月度战报。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void tickflowApi.showSummaryPopup('daily')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-500/15 px-3 py-2 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25"
+                  >
+                    <Sun className="h-3.5 w-3.5" />
+                    <span>查看今日下班总结</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void tickflowApi.showSummaryPopup('overtime')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-amber-500/25"
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    <span>查看今日加班总结</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void tickflowApi.showSummaryPopup('monthly')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/25"
+                  >
+                    <Award className="h-3.5 w-3.5" />
+                    <span>上月丰富月报（15号）</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Backfill Today's Actual Start Time (Client Visit / Early Start) */}
+            <div className="rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-medium text-sky-200">
+                    <Clock className="h-4 w-4" />
+                    外勤 / 补记今日实际到岗时间
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    比如早上 08:00 先去客户现场、中午才回公司开电脑：填好实际开始时间，一键补齐工时与已赚金额（自动扣除午休，且不锁死后续自动午休/下班）。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomStartTime('08:00')}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                      customStartTime === '08:00'
+                        ? 'border-sky-400/40 bg-sky-500/20 text-sky-200'
+                        : 'border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    08:00
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomStartTime('08:30')}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                      customStartTime === '08:30'
+                        ? 'border-sky-400/40 bg-sky-500/20 text-sky-200'
+                        : 'border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10'
+                    }`}
+                  >
+                    08:30
+                  </button>
+                  <input
+                    type="time"
+                    value={customStartTime}
+                    onChange={(e) => setCustomStartTime(e.target.value)}
+                    className="tabular-money rounded-xl border border-white/12 bg-zinc-950 px-3 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void tickflowApi
+                        .backfillTodayStartTime(customStartTime)
+                        .then((snap) => {
+                          setSnapshot(snap);
+                          flashTip(`已按今日 ${customStartTime} 起算补齐工时，后续仍按排班自动午休/下班`);
+                        })
+                        .catch((err) => flashTip(`补记失败：${String(err)}`));
+                    }}
+                    className="rounded-xl bg-sky-500/25 px-3.5 py-1.5 text-xs font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/35"
+                  >
+                    一键按此时起算
+                  </button>
                 </div>
               </div>
             </div>
@@ -511,6 +749,37 @@ export function DashboardApp() {
                         </button>
                       ))}
                     </div>
+
+                    {selectedDaySummaries.length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-emerald-400/20 bg-emerald-500/8 p-3">
+                        <div className="text-[11px] font-medium text-emerald-200">
+                          当日下班 / 加班总结记录
+                        </div>
+                        {selectedDaySummaries.map((rec) => (
+                          <div
+                            key={rec.id}
+                            className="flex items-center justify-between text-xs text-zinc-200"
+                          >
+                            <span>
+                              {rec.summaryType === 'overtime'
+                                ? `🌙 ${rec.overtimeLabel ?? '加班'}`
+                                : '☀️ 常规下班'}
+                              {' · '}
+                              {formatDurationShort(rec.durationSecs)}
+                            </span>
+                            <span
+                              className={`tabular-money font-semibold ${
+                                rec.summaryType === 'overtime'
+                                  ? 'text-amber-300'
+                                  : 'text-emerald-300'
+                              }`}
+                            >
+                              {formatYuan(rec.earnedCents)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {selectedDayInfo.overtimeLabels.length > 0 && (
                       <div className="space-y-1.5 rounded-xl border border-white/8 bg-black/25 p-3">
@@ -887,6 +1156,75 @@ export function DashboardApp() {
                   </label>
                 </div>
 
+                {/* Standard Shift & Lunch Break Editor */}
+                <div className="space-y-3 rounded-xl border border-white/8 bg-black/25 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-zinc-100">上下班与午休时间</div>
+                      <div className="mt-0.5 text-[11px] text-zinc-400">
+                        到达上班时间自动开始计薪，午休自动暂停，到达下班时间自动签退并弹出今日总结。
+                      </div>
+                    </div>
+                    <span className="tabular-money rounded-lg border border-emerald-400/25 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+                      每日标准工时：{(computedWorkMins / 60).toFixed(1)} 小时（{computedWorkMins} 分钟）
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <label className="block space-y-1 text-xs">
+                      <span className="text-zinc-400">上班时间</span>
+                      <input
+                        type="time"
+                        value={workStart}
+                        onChange={(e) => setWorkStart(e.target.value)}
+                        className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="text-zinc-400">下班时间</span>
+                      <input
+                        type="time"
+                        value={workEnd}
+                        onChange={(e) => setWorkEnd(e.target.value)}
+                        className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={hasLunch}
+                      onChange={(e) => setHasLunch(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-emerald-400"
+                    />
+                    <span>包含午休时段（午休期间自动暂停计费，不计入工时）</span>
+                  </label>
+
+                  {hasLunch && (
+                    <div className="grid grid-cols-2 gap-4">
+                      <label className="block space-y-1 text-xs">
+                        <span className="text-zinc-400">午休开始</span>
+                        <input
+                          type="time"
+                          value={lunchStart}
+                          onChange={(e) => setLunchStart(e.target.value)}
+                          className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                      <label className="block space-y-1 text-xs">
+                        <span className="text-zinc-400">午休结束</span>
+                        <input
+                          type="time"
+                          value={lunchEnd}
+                          onChange={(e) => setLunchEnd(e.target.value)}
+                          className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -896,12 +1234,14 @@ export function DashboardApp() {
                       paydayDay: Math.max(1, Math.min(31, Number(paydayDay || 15))),
                       dailyBaseMode,
                       otLeaveBaseMode,
+                      standardWorkMins: computedWorkMins,
+                      schedule: buildScheduleSlots(),
                     });
-                    flashTip('参考月到手基准已保存并实时生效');
+                    flashTip('薪酬基准与上下班排班已保存并实时生效');
                   }}
                   className="rounded-xl bg-emerald-500/25 px-4 py-2 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35"
                 >
-                  保存薪酬方案
+                  保存薪酬与排班方案
                 </button>
               </div>
             )}
@@ -977,6 +1317,211 @@ export function DashboardApp() {
                 >
                   新增模板
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'wecom' && (
+          <div className="space-y-6">
+            <div>
+              <h1 className="text-xl font-semibold">企业微信打卡联动（本机 Webhook）</h1>
+              <p className="mt-1 text-xs text-zinc-400">
+                无需企业管理员权限！开启本机轻量回调服务后，用手机 iOS 快捷指令或安卓自动化在企业微信打卡时发一条局域网请求，即可自动同步上下班与加班总结。
+              </p>
+              <div className="mt-2 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2 text-[11px] text-amber-200">
+                网络说明：局域网 IP 回调要求手机和电脑在同一 Wi-Fi 下。如果手机只用 4G/5G 流量，可在手机和电脑上用 Tailscale / ZeroTier 组虚拟局域网（把 IP 换成组网 IP 即可），或平时直接靠自动排班 + 概览页「补记今日实际到岗时间」。
+              </div>
+            </div>
+
+            <div className="space-y-4 rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/6 bg-black/25 px-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-zinc-100">启用本机 Webhook 接收服务</div>
+                  <div className="mt-0.5 text-xs text-zinc-400">
+                    仅监听本机/局域网端口，不上传任何数据到云端，随时可关闭
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={webhook.enabled}
+                  onChange={(e) => {
+                    const next = { ...webhook, enabled: e.target.checked };
+                    setWebhook(next);
+                    void tickflowApi
+                      .updateWebhookSettings(next)
+                      .then((saved) => {
+                        setWebhook(saved);
+                        flashTip(saved.enabled ? `本机 Webhook 已开启（端口 ${saved.port}）` : '已关闭本机 Webhook');
+                      })
+                      .catch((err) => flashTip(`设置失败：${String(err)}`));
+                  }}
+                  className="h-4 w-4 accent-emerald-400"
+                />
+              </label>
+
+              <div className="grid grid-cols-3 gap-4">
+                <label className="block space-y-1.5 text-xs">
+                  <span className="text-zinc-400">监听端口</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={webhook.port}
+                    onChange={(e) =>
+                      setWebhook((prev) => ({
+                        ...prev,
+                        port: Math.max(1024, Math.min(65535, Number(e.target.value) || 17890)),
+                      }))
+                    }
+                    className="tabular-money w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="block space-y-1.5 text-xs">
+                  <span className="text-zinc-400">安全口令（Token）</span>
+                  <input
+                    type="text"
+                    value={webhook.token}
+                    onChange={(e) => setWebhook((prev) => ({ ...prev, token: e.target.value }))}
+                    className="w-full rounded-xl border border-white/12 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 self-end rounded-xl border border-white/8 bg-black/25 px-3 py-2.5 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={webhook.bindLan}
+                    onChange={(e) => setWebhook((prev) => ({ ...prev, bindLan: e.target.checked }))}
+                    className="h-3.5 w-3.5 accent-emerald-400"
+                  />
+                  <span>允许同 Wi-Fi 手机访问</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void tickflowApi
+                      .updateWebhookSettings(webhook)
+                      .then((saved) => {
+                        setWebhook(saved);
+                        flashTip('Webhook 配置已保存并生效');
+                      })
+                      .catch((err) => flashTip(`保存失败：${String(err)}`));
+                  }}
+                  className="rounded-xl bg-emerald-500/25 px-4 py-2 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/35"
+                >
+                  保存并应用配置
+                </button>
+
+                {webhook.lastEventText && (
+                  <div className="text-xs text-emerald-300">
+                    最近触发：{webhook.lastEventAt} · {webhook.lastEventText}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Copyable URLs + One-click Test */}
+            <div className="space-y-3 rounded-2xl border border-white/8 bg-zinc-900/60 p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-medium text-zinc-200">
+                  回调地址（当前电脑局域网 IP：{localIp}）
+                </h2>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void tickflowApi.getLocalIpAddress().then((ip) => {
+                      setLocalIp(ip);
+                      flashTip(`已刷新本机 IP：${ip}`);
+                    })
+                  }
+                  className="text-xs text-zinc-400 hover:text-zinc-200"
+                >
+                  刷新 IP
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {[
+                  { key: 'clock_in', label: '上班打卡', desc: '切换为工作中并开始计薪' },
+                  { key: 'clock_out', label: '下班打卡', desc: '签退并弹出今日下班总结' },
+                  { key: 'overtime_start', label: '开始加班', desc: '进入加班计薪模式' },
+                  { key: 'overtime_end', label: '结束加班', desc: '结束加班并单独弹出加班总结' },
+                ].map((item) => {
+                  const host = webhook.bindLan ? localIp : '127.0.0.1';
+                  const url = `http://${host}:${webhook.port}/webhook/wecom?token=${encodeURIComponent(webhook.token)}&action=${item.key}`;
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/8 bg-black/25 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-white">{item.label}</span>
+                          <span className="text-[11px] text-zinc-500">{item.desc}</span>
+                        </div>
+                        <div className="mt-1 truncate font-mono text-[11px] text-zinc-400">
+                          {url}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(url);
+                            setCopiedKey(item.key);
+                            window.setTimeout(() => setCopiedKey(null), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/12"
+                        >
+                          {copiedKey === item.key ? (
+                            <Check className="h-3 w-3 text-emerald-300" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedKey === item.key ? '已复制' : '复制地址'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void tickflowApi
+                              .testWebhookAction(item.key)
+                              .then((msg) => flashTip(`测试成功：${msg}`))
+                              .catch((err) => flashTip(`测试失败：${String(err)}`));
+                          }}
+                          className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/30"
+                        >
+                          一键测试
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Setup Guide */}
+            <div className="space-y-2.5 rounded-2xl border border-white/8 bg-zinc-900/60 p-5 text-xs text-zinc-300">
+              <h2 className="text-sm font-medium text-zinc-100">手机端 1 分钟配好自动联动</h2>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-white/6 bg-black/20 p-3.5 space-y-1.5">
+                  <div className="font-medium text-emerald-300">iOS（苹果快捷指令）</div>
+                  <ol className="list-decimal space-y-1 pl-4 text-[11px] text-zinc-400">
+                    <li>打开手机「快捷指令」→「自动化」→ 新建个人自动化。</li>
+                    <li>选择触发条件：连接公司 Wi-Fi，或「打开 App → 企业微信」。</li>
+                    <li>添加操作「获取 URL 内容」，粘贴上面的上班/下班回调地址（GET 即可）。</li>
+                    <li>关闭“运行前询问”，以后连上公司网/进企微打卡就会自动同步！</li>
+                  </ol>
+                </div>
+                <div className="rounded-xl border border-white/6 bg-black/20 p-3.5 space-y-1.5">
+                  <div className="font-medium text-sky-300">Android（MacroDroid / Tasker / 小米澎湃自动任务）</div>
+                  <ol className="list-decimal space-y-1 pl-4 text-[11px] text-zinc-400">
+                    <li>新建自动化，触发器选「收到通知 → 企业微信」，关键词填“打卡成功”。</li>
+                    <li>添加条件（如早上 11 点前走 `clock_in`，下午 17 点后走 `clock_out`）。</li>
+                    <li>动作选「HTTP GET 请求」，填入对应的局域网回调地址即可全自动联动。</li>
+                  </ol>
+                </div>
               </div>
             </div>
           </div>
@@ -1067,7 +1612,7 @@ export function DashboardApp() {
                     关于与手动检查更新
                   </div>
                   <div className="mt-0.5 text-xs text-zinc-400">
-                    当前版本 v{updateResult?.currentVersion ?? '0.1.1'} · 平时零后台联网，仅在点击检查时请求一次 GitHub Releases 公开接口。
+                    当前版本 v{updateResult?.currentVersion ?? '0.2.0'} · 平时零后台联网，仅在点击检查时请求一次 GitHub Releases 公开接口。
                   </div>
                 </div>
                 <button

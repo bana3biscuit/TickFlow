@@ -10,5 +10,6 @@ CREATE TABLE IF NOT EXISTS ledger_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,p
 CREATE TABLE IF NOT EXISTS overtime_templates(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,start_hhmm TEXT NOT NULL,end_hhmm TEXT NOT NULL,settlement_mode TEXT NOT NULL DEFAULT 'paid',rate_multiplier REAL,fixed_hour_cents INTEGER,auto_stop_at_end INTEGER NOT NULL DEFAULT 1,sort_order INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS scheduled_overtimes(id INTEGER PRIMARY KEY AUTOINCREMENT,date_str TEXT NOT NULL,template_id INTEGER NOT NULL,start_ts INTEGER NOT NULL,end_ts INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',FOREIGN KEY(template_id) REFERENCES overtime_templates(id));
 CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS daily_summaries(id INTEGER PRIMARY KEY AUTOINCREMENT,date_str TEXT NOT NULL,summary_type TEXT NOT NULL,duration_secs INTEGER NOT NULL,earned_cents INTEGER NOT NULL,slack_secs INTEGER NOT NULL DEFAULT 0,slack_cents INTEGER NOT NULL DEFAULT 0,overtime_label TEXT,rate_multiplier REAL,created_at TEXT NOT NULL);
 "#)
 }
